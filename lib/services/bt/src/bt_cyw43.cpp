@@ -817,7 +817,11 @@ void poll() {
             g_cmd_blocked_since = 0;
         } else if (!g_cmd_blocked_since) {
             g_cmd_blocked_since = sys::now_ms() | 1;
-        } else if (sys::now_ms() - g_cmd_blocked_since > 4000) {
+        } else if (sys::now_ms() - g_cmd_blocked_since >
+                       (g_diag.last_cmd == HCI_OPCODE(OGF_LINK_CONTROL, 0x19) ? 20000 : 4000)) {
+            // A Remote Name Request may legitimately take up to the page
+            // timeout (~15 s) to complete, so only a longer block means the
+            // radio is deaf.
             logf("radio stuck: command %04X unanswered, re-initializing Bluetooth", g_diag.last_cmd);
             g_cmd_blocked_since = 0;
             if (g_tx != Tx::Idle) finish_send(SendState::Failed, "the radio stopped answering (it was re-initialized, please try again)");

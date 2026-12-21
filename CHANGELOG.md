@@ -23,9 +23,12 @@
   slower). Override with `country=XX` in the Wi-Fi credentials file or
   `net::radio_set_country()` before the radio is first used
   (`lib/services/net/src/net_country.h`, host-tested in
-  `tests/net_country_test.cpp`). A connect that still times out now reports
-  the link state (`Timed out (link joining)` / `(link no ip)`), and a scan
-  waits up to 20 s.
+  `tests/net_country_test.cpp`). A connect that still fails now reports the
+  link state (`Timed out (link joining)` / `(link no ip)`) plus a timestamped
+  trail of the link-state transitions (`; trail joining@210ms no-ip@3400ms`),
+  and the two auth modes (WPA2 first, WPA2/WPA3 second) share the one
+  connect timeout instead of the first hang eating it all; a scan waits up to
+  20 s and reports how many networks it found when it times out.
 - `pd_bt`: the watchdog no longer re-inits the radio while a Remote Name
   Request is pending (it can legitimately block the command queue for up to
   the page timeout, ~15 s); only a longer unanswered command counts as deaf.

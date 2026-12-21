@@ -14,6 +14,10 @@ void WifiManager::load() {
     if (!s.load(path_.c_str())) return;
     ssid_ = s.get("ssid");
     pass_ = s.get("pass");
+    // Optional "country=IT" overrides the radio's default country code (IT,
+    // ETSI channels 1-13 active). Must run before the radio is first used.
+    const std::string country = s.get("country");
+    if (!country.empty()) net::radio_set_country(country);
 }
 
 void WifiManager::save() {

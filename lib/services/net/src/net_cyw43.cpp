@@ -1,5 +1,6 @@
 // pd::net on the Pico W / Pico 2 W: CYW43 radio + lwIP in poll mode.
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 #include "lwip/dns.h"
@@ -10,6 +11,8 @@
 #include "pd/net.h"
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
+
+#include "net_country.h"
 
 namespace pd::net {
 namespace {
@@ -65,8 +68,20 @@ int scanResult(void* env, const cyw43_ev_scan_result_t* r) {
 // powers down only when nobody does.
 int g_holds = 0;
 
+// Country code applied when the radio is first powered on. Default IT (ETSI:
+// channels 1-13 active) — the worldwide locale leaves ch 12-14 passive, and
+// an AP on those channels is then seen by a scan but can never be joined
+// (connect hangs until timeout). See net_country.h.
+uint32_t g_country = detail::COUNTRY_DEFAULT;
+
+void radio_set_country(const std::string& cc) {
+    g_country = detail::parse_country(cc, g_country);
+}
+
+std::string radio_country() { return detail::country_string(g_country); }
+
 bool radio_acquire(std::string* err) {
-    if (g_holds == 0 && cyw43_arch_init_with_country(CYW43_COUNTRY_WORLDWIDE) != 0) {
+    if (g_holds == 0 && cyw43_arch_init_with_country(g_country) != 0) {
         if (err) *err = "radio chip did not start";
         return false;
     }
@@ -113,10 +128,13 @@ bool scan(std::vector<Network>& out, const KeepGoing& keepGoing, std::string* er
         return false;
     }
     bool cancelled = false;
-    const bool ok = waitFor([] { return !cyw43_wifi_scan_active(&cyw43_state); }, 15000, keepGoing,
+    const bool ok = waitFor([] { return !cyw43_wifi_scan_active(&cyw43_state); }, 20000, keepGoing,
                             &cancelled);
     if (!ok) {
-        if (err) *err = cancelled ? "Cancelled" : "Scan timed out";
+        if (err) {
+            if (cancelled) *err = "Cancelled";
+            else *err = "Scan timed out (" + std::to_string(out.size()) + " networks so far)";
+        }
         return false;
     }
     // strongest first
@@ -125,35 +143,68 @@ bool scan(std::vector<Network>& out, const KeepGoing& keepGoing, std::string* er
     return true;
 }
 
+namespace {
+const char* link_status_name(int s) {
+    switch (s) {
+        case CYW43_LINK_DOWN: return "down";
+        case CYW43_LINK_JOIN: return "joining";
+        case CYW43_LINK_NOIP: return "no ip";
+        case CYW43_LINK_UP: return "up";
+        case CYW43_LINK_FAIL: return "failed";
+        case CYW43_LINK_NONET: return "no such network";
+        case CYW43_LINK_BADAUTH: return "bad auth";
+    }
+    return "?";
+}
+}  // namespace
+
 bool connect(const std::string& ssid, const std::string& pass, uint32_t timeoutMs,
              const KeepGoing& keepGoing, std::string* err) {
     if (!start(err)) return false;
     if (connected()) return true;
-    // WPA/WPA2 first (most routers); if that is refused, try WPA2/WPA3 for
-    // WPA3-only networks.
+    // WPA/WPA2 first (most routers and hotspots); WPA2/WPA3 second, for
+    // WPA3-only networks. The whole loop shares one deadline (timeoutMs):
+    // each try gets a share of the remaining time, so a first try that
+    // hangs still leaves time to try the other auth mode.
     const uint32_t auths[2] = {pass.empty() ? uint32_t(CYW43_AUTH_OPEN) : uint32_t(CYW43_AUTH_WPA2_MIXED_PSK),
                                uint32_t(CYW43_AUTH_WPA3_WPA2_AES_PSK)};
     const int tries = pass.empty() ? 1 : 2;
+    const uint32_t t0 = nowMs();
+    const uint32_t deadline = t0 + timeoutMs;
     int status = CYW43_LINK_DOWN;
     bool cancelled = false;
+    std::string trail;  // link-status transitions with timestamps, for diagnostics
     for (int i = 0; i < tries && !cancelled; ++i) {
         if (i) cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
         if (cyw43_arch_wifi_connect_async(ssid.c_str(), pass.empty() ? nullptr : pass.c_str(), auths[i]) != 0) {
             if (err) *err = "Could not start connecting";
             return false;
         }
+        if (i && int32_t(deadline - nowMs()) < 1000) break;  // no time left for another try
+        uint32_t per = (deadline - nowMs()) / uint32_t(tries - i);
+        if (per < 5000) per = 5000;
+        int last = 0x7fffffff;
         const bool ok = waitFor(
             [&] {
                 status = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
+                if (status != last) {
+                    last = status;
+                    char b[48];
+                    snprintf(b, sizeof b, "%s%s@%lums", trail.empty() ? "" : " ", link_status_name(status),
+                             (unsigned long)(nowMs() - t0));
+                    if (trail.size() + sizeof b < 160) trail += b;
+                }
                 return status == CYW43_LINK_UP || status == CYW43_LINK_FAIL ||
                        status == CYW43_LINK_NONET || status == CYW43_LINK_BADAUTH;
             },
-            timeoutMs, keepGoing, &cancelled);
+            per, keepGoing, &cancelled);
         if (ok && status == CYW43_LINK_UP) {
             cyw43_wifi_pm(&cyw43_state, CYW43_PERFORMANCE_PM);
             return true;
         }
-        if (!ok || status == CYW43_LINK_NONET) break;  // timeout / cancel / no such network
+        // Cancel or "no such network" stop here; a timeout, FAIL or BADAUTH
+        // falls through to the next auth mode with the time still left.
+        if (cancelled || status == CYW43_LINK_NONET) break;
     }
     cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
     if (err) {
@@ -162,7 +213,8 @@ bool connect(const std::string& ssid, const std::string& pass, uint32_t timeoutM
         else if (status == CYW43_LINK_NONET) *err = "Network not found";
         else if (status == CYW43_LINK_FAIL) *err = "Connection failed";
         else if (status == CYW43_LINK_NOIP) *err = "No IP address (DHCP)";
-        else *err = "Timed out";
+        else *err = std::string("Timed out (link ") + link_status_name(status) + ")";
+        if (!trail.empty()) *err += "; trail " + trail;
     }
     return false;
 }

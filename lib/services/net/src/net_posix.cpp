@@ -18,6 +18,7 @@
 namespace pd::net {
 namespace {
 bool g_on = false, g_conn = false;
+std::string g_country = "IT";
 uint32_t nowMs() {
     using namespace std::chrono;
     return uint32_t(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
@@ -33,6 +34,8 @@ void stop() { g_on = false; g_conn = false; }
 bool radio_acquire(std::string*) { return true; }
 void radio_release() {}
 bool radio_on() { return true; }
+void radio_set_country(const std::string& cc) { g_country = cc; }
+std::string radio_country() { return g_country; }
 bool is_on() { return g_on; }
 void poll() {}
 

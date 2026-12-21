@@ -9,6 +9,9 @@
 //   wifi.tick();   // in the main loop: pumps lwIP, turns the radio off when idle
 //
 // Credentials are stored in plain text ("ssid=", "pass=") on the SD card.
+// An optional "country=IT" line overrides the radio's country code (default
+// IT: 2.4 GHz channels 1-13 active; the worldwide "XX" locale leaves 12-14
+// passive, so APs on those channels cannot be joined).
 #pragma once
 #include <string>
 

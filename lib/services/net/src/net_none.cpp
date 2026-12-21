@@ -15,6 +15,8 @@ void stop() {}
 bool radio_acquire(std::string* err) { return none(err); }
 void radio_release() {}
 bool radio_on() { return false; }
+void radio_set_country(const std::string&) {}
+std::string radio_country() { return {}; }
 bool is_on() { return false; }
 void poll() {}
 bool scan(std::vector<Network>& out, const KeepGoing&, std::string* err) {

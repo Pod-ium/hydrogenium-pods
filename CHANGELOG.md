@@ -16,6 +16,15 @@
   `tools/ci_ref.sh` picks the sibling repository's ref in CI.
 
 ### Libraries
+- `pd_bt`: the watchdog no longer re-inits the radio while a Remote Name
+  Request is pending (it can legitimately block the command queue for up to
+  the page timeout, ~15 s); only a longer unanswered command counts as deaf.
+- `pd_bt`: the radio is now recovered with a full re-init (radio hold released
+  and re-acquired, so `cyw43_arch_deinit`/`init` run and the CYW43's BT
+  firmware is reloaded) both when the watchdog finds the controller deaf and
+  when `start()` does not reach WORKING — a bare HCI power off/on leaves the
+  CYW43 answering commands but with page/inquiry scan dead, which made the
+  PicoCalc undiscoverable and later "Bluetooth did not start".
 - `pd_bt`: `scan_start()` while a search is still running no longer fails
   with "search could not start (0x0C)". The CYW43 refuses a second HCI
   Inquiry (Command Disallowed) and Inquiry Cancel is unreliable there, so

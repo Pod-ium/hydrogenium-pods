@@ -31,6 +31,14 @@ bool radio_acquire(std::string* err);
 void radio_release();
 bool radio_on();
 
+// 2-letter country code for the radio's regulatory domain, applied when the
+// radio is first powered on. Default "IT" (ETSI: channels 1-13 active); the
+// worldwide locale "XX" leaves channels 12-14 passive, so APs on those
+// channels show up in a scan but can never be joined. Call before the first
+// radio_acquire()/start(); later calls only affect the next power-on.
+void radio_set_country(const std::string& cc);
+std::string radio_country();
+
 bool start(std::string* err);  // powers the radio up (station mode)
 void stop();                   // powers it down
 bool is_on();

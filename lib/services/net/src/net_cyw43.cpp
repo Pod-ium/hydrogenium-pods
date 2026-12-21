@@ -11,6 +11,8 @@
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
 
+#include "net_country.h"
+
 namespace pd::net {
 namespace {
 
@@ -65,8 +67,20 @@ int scanResult(void* env, const cyw43_ev_scan_result_t* r) {
 // powers down only when nobody does.
 int g_holds = 0;
 
+// Country code applied when the radio is first powered on. Default IT (ETSI:
+// channels 1-13 active) — the worldwide locale leaves ch 12-14 passive, and
+// an AP on those channels is then seen by a scan but can never be joined
+// (connect hangs until timeout). See net_country.h.
+uint32_t g_country = detail::COUNTRY_DEFAULT;
+
+void radio_set_country(const std::string& cc) {
+    g_country = detail::parse_country(cc, g_country);
+}
+
+std::string radio_country() { return detail::country_string(g_country); }
+
 bool radio_acquire(std::string* err) {
-    if (g_holds == 0 && cyw43_arch_init_with_country(CYW43_COUNTRY_WORLDWIDE) != 0) {
+    if (g_holds == 0 && cyw43_arch_init_with_country(g_country) != 0) {
         if (err) *err = "radio chip did not start";
         return false;
     }
@@ -113,7 +127,7 @@ bool scan(std::vector<Network>& out, const KeepGoing& keepGoing, std::string* er
         return false;
     }
     bool cancelled = false;
-    const bool ok = waitFor([] { return !cyw43_wifi_scan_active(&cyw43_state); }, 15000, keepGoing,
+    const bool ok = waitFor([] { return !cyw43_wifi_scan_active(&cyw43_state); }, 20000, keepGoing,
                             &cancelled);
     if (!ok) {
         if (err) *err = cancelled ? "Cancelled" : "Scan timed out";
@@ -124,6 +138,21 @@ bool scan(std::vector<Network>& out, const KeepGoing& keepGoing, std::string* er
         for (size_t j = i; j > 0 && out[j].rssi > out[j - 1].rssi; --j) std::swap(out[j], out[j - 1]);
     return true;
 }
+
+namespace {
+const char* link_status_name(int s) {
+    switch (s) {
+        case CYW43_LINK_DOWN: return "down";
+        case CYW43_LINK_JOIN: return "joining";
+        case CYW43_LINK_NOIP: return "no ip";
+        case CYW43_LINK_UP: return "up";
+        case CYW43_LINK_FAIL: return "failed";
+        case CYW43_LINK_NONET: return "no such network";
+        case CYW43_LINK_BADAUTH: return "bad auth";
+    }
+    return "?";
+}
+}  // namespace
 
 bool connect(const std::string& ssid, const std::string& pass, uint32_t timeoutMs,
              const KeepGoing& keepGoing, std::string* err) {
@@ -162,7 +191,7 @@ bool connect(const std::string& ssid, const std::string& pass, uint32_t timeoutM
         else if (status == CYW43_LINK_NONET) *err = "Network not found";
         else if (status == CYW43_LINK_FAIL) *err = "Connection failed";
         else if (status == CYW43_LINK_NOIP) *err = "No IP address (DHCP)";
-        else *err = "Timed out";
+        else *err = std::string("Timed out (link ") + link_status_name(status) + ")";
     }
     return false;
 }

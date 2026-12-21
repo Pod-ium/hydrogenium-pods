@@ -76,6 +76,11 @@ endif()
 pd_host_test(bt_scan_test SOURCES bt_scan_test.cpp LIBS pd_core)
 add_test(NAME bt_scan COMMAND bt_scan_test)
 
+# pd_net country codes (the CYW43 worldwide locale leaves ch 12-14 passive,
+# so APs on those channels could not be joined; default is now IT).
+pd_host_test(net_country_test SOURCES net_country_test.cpp LIBS pd_core)
+add_test(NAME net_country COMMAND net_country_test)
+
 # Bluetooth OBEX receiver (real OBEX packets from BTstack's builder).
 if(PD_HAS_BT)
     pd_host_test(obex_receiver_test SOURCES obex_receiver_test.cpp LIBS pd_bt)

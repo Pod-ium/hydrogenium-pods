@@ -702,6 +702,33 @@ void setup_stack() {
     g_stack_ready = true;
 }
 
+// Full radio re-init, the same path as a fresh boot: releasing the hold runs
+// cyw43_arch_deinit -> btstack_cyw43_deinit (our clean teardown), acquiring it
+// again runs cyw43_arch_init -> btstack_cyw43_init, which reloads the CYW43's
+// Bluetooth firmware. A bare HCI power off/on does not reliably restore the
+// CYW43: after it the chip answers commands but page/inquiry scan stays dead
+// (see stop()), so the device is no longer discoverable and the radio may
+// never reach WORKING again. When another user (Wi-Fi) also holds the radio,
+// the release does not deinit the chip and this degrades to a bare power-on.
+bool radio_reinit(std::string* err) {
+    const bool was_listening = g_listening;
+    const std::string recv_dir = g_recv_dir;
+    g_holding = false;
+    net::radio_release();
+    if (!net::radio_acquire(err)) return false;
+    g_holding = true;
+    load_names();
+    setup_stack();   // on_stack_deinit cleared g_stack_ready
+    hci_power_control(HCI_POWER_ON);
+    const uint32_t until = sys::now_ms() + 5000;
+    while (!g_powered && !sys::reached(until)) {
+        net::poll();
+        sys::sleep_ms(2);
+    }
+    if (g_powered && was_listening) receive_start(recv_dir);
+    return g_powered;
+}
+
 }  // namespace
 
 const char* Device::kind() const {
@@ -738,6 +765,12 @@ bool start(std::string* err) {
     while (!g_powered && !sys::reached(until)) {
         net::poll();
         sys::sleep_ms(2);
+    }
+    if (!g_powered) {
+        // The radio can be wedged (the CYW43 does not always survive a power
+        // cycle): re-init it fully once, the same path as a fresh boot.
+        logf("radio did not come up, re-initializing it");
+        radio_reinit(nullptr);
     }
     if (!g_powered) {
         if (err) *err = "Bluetooth did not start";
@@ -777,25 +810,22 @@ void poll() {
     }
     // Watchdog: the controller must answer every command. If it stops
     // (nothing can be sent for 4 s), BTstack waits forever and the radio is
-    // deaf: reset the Bluetooth controller.
+    // deaf: re-init it fully (a bare power off/on leaves the CYW43 without
+    // page/inquiry scan, so the device would no longer be discoverable).
     if (g_powered && !g_resetting) {
         if (hci_can_send_command_packet_now()) {
             g_cmd_blocked_since = 0;
         } else if (!g_cmd_blocked_since) {
             g_cmd_blocked_since = sys::now_ms() | 1;
         } else if (sys::now_ms() - g_cmd_blocked_since > 4000) {
-            logf("radio stuck: command %04X unanswered, resetting Bluetooth", g_diag.last_cmd);
-            g_resetting = true;
+            logf("radio stuck: command %04X unanswered, re-initializing Bluetooth", g_diag.last_cmd);
             g_cmd_blocked_since = 0;
-            if (g_tx != Tx::Idle) finish_send(SendState::Failed, "the radio stopped answering (it was reset, please try again)");
+            if (g_tx != Tx::Idle) finish_send(SendState::Failed, "the radio stopped answering (it was re-initialized, please try again)");
             g_scan.complete();
-            hci_power_control(HCI_POWER_OFF);
+            g_resetting = true;
+            radio_reinit(nullptr);
+            g_resetting = false;
         }
-    }
-    if (g_resetting && !g_powered && hci_get_state() == HCI_STATE_OFF) {
-        g_resetting = false;
-        hci_power_control(HCI_POWER_ON);
-        if (g_listening) g_scan_check_at = sys::now_ms() + 2000;
     }
     // Check what the radio chip really does while receiving.
     if (g_scan_check_at && g_powered && sys::reached(g_scan_check_at) && hci_can_send_command_packet_now()) {
